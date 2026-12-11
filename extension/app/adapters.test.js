@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { detectPlatform, dlaiFinished, dlaiLessonMeta, dlaiPath, dlaiTracks } from './adapters.js';
+import { detectPlatform, dlaiCourseInSpec, dlaiFinished, dlaiLessonMeta, dlaiPath, dlaiTracks, looksLikeLecture, parseWatchPage } from './adapters.js';
 
 // The shape learn.deeplearning.ai's course.getCourseBySlug returns (trimmed).
 const COURSE = {
@@ -58,5 +58,54 @@ describe('DeepLearning.AI', () => {
     expect(dlaiTracks(subtitle)[1].url).toBe('https://video.deeplearning.ai/x/subtitle/en/a.vtt');
     expect(dlaiTracks('not json')).toEqual([]);
     expect(dlaiTracks(null)).toEqual([]);
+  });
+});
+
+describe('DeepLearning.AI specializations', () => {
+  it('reads the specialization and lesson from the address', () => {
+    expect(dlaiPath('/specializations/deep-learning/lesson/bcazm/welcome')).toEqual({ spec: 'deep-learning', lesson: 'bcazm' });
+    expect(dlaiPath('/specializations/deep-learning/lesson')).toBeNull();
+  });
+
+  it('finds the course a lesson belongs to', () => {
+    const spec = { courses: [
+      { slug: 'neural-networks-deep-learning', lessons: { bcazm: { slug: 'bcazm', type: 'video', videoId: 1 } } },
+      { slug: 'deep-neural-network', lessons: { xyz: { slug: 'xyz' } } },
+    ] };
+    expect(dlaiCourseInSpec(spec, 'bcazm').slug).toBe('neural-networks-deep-learning');
+    expect(dlaiCourseInSpec(spec, 'nope')).toBeNull();
+  });
+
+  it('links a specialization lesson back to its specialization', () => {
+    const course = { name: 'Neural Networks and Deep Learning', lessons: { bcazm: { slug: 'bcazm', name: 'Welcome', index: 1, type: 'video' } } };
+    const meta = dlaiLessonMeta(course, 'neural-networks-deep-learning', 'bcazm', 'specializations/deep-learning');
+    expect(meta.url).toBe('https://learn.deeplearning.ai/specializations/deep-learning/lesson/bcazm/welcome');
+    expect(meta.course_id).toBe('neural-networks-deep-learning');
+  });
+});
+
+describe('YouTube lecture detection', () => {
+  it('reads category and tags from a watch page', () => {
+    const html = '<meta itemprop="genre" content="Science &amp; Technology">"keywords":["linear algebra","eigenvalues"]';
+    expect(parseWatchPage(html)).toEqual({ category: 'Science & Technology', keywords: ['linear algebra', 'eigenvalues'] });
+    expect(parseWatchPage('')).toEqual({ category: null, keywords: [] });
+  });
+
+  it('captures Education videos, short ones too, and official courses', () => {
+    expect(looksLikeLecture({ category: 'Education', title: 'Big O in 100 seconds' })).toBe(true);
+    expect(looksLikeLecture({ category: 'Education', title: 'But what is a neural network?' })).toBe(true);
+    expect(looksLikeLecture({ category: 'People & Blogs', title: 'Week 3', course: true })).toBe(true);
+  });
+
+  it('captures videos titled like lessons, or on a study topic in a mixed category', () => {
+    expect(looksLikeLecture({ category: 'People & Blogs', title: 'Lecture 4: Backpropagation' })).toBe(true);
+    expect(looksLikeLecture({ category: 'People & Blogs', title: 'Lec 12 | Fourier series' })).toBe(true);
+    expect(looksLikeLecture({ category: 'Science & Technology', title: 'Let\'s build GPT', keywords: ['transformers'] })).toBe(true);
+  });
+
+  it('leaves music, games and plain vlogs alone', () => {
+    expect(looksLikeLecture({ category: 'Music', title: 'Never Gonna Give You Up (lyrics explained)' })).toBe(false);
+    expect(looksLikeLecture({ category: 'Gaming', title: 'Minecraft tutorial' })).toBe(false);
+    expect(looksLikeLecture({ category: 'People & Blogs', title: 'My week in Tokyo' })).toBe(false);
   });
 });

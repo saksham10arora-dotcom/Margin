@@ -147,8 +147,8 @@ dropdown marks them "text only".
 
 ## Where it works
 
-- **Udemy, Coursera and DeepLearning.AI:** capture starts by itself when a lecture plays.
-- **YouTube:** Margin stays a small tab until you press **Capture this lecture**.
+- **Udemy, Coursera and DeepLearning.AI** (short courses and the long specializations): capture starts by itself when a lecture plays.
+- **YouTube:** capture starts by itself when the video looks like a lecture (YouTube files it under Education, it is an official course, or its title and topic say so). Anything else stays a small tab until you press **Capture this lecture**.
   Nothing about a video is stored before that, so your entertainment stays yours.
 - **Anything else with a video:** the toolbar button or `Alt+Shift+M`.
 - **Closed it with ×?** It stays closed on that lecture and opens again on the next;

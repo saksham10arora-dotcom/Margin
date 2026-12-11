@@ -16,8 +16,9 @@ import { ModelOrder } from './models-ui.js';
 import { AudioRecorder, FrameSampler } from './sensors.js';
 import { coverage, engineName, formatTs, mergeRanges, shouldAutoCompose, textBetween } from './util.js';
 
-// Course platforms are captured the moment a lecture plays. YouTube and the
-// open web are opt-in per video: most of what people watch there is not a
+// Course platforms are captured the moment a lecture plays. YouTube is captured
+// on its own when the video looks like a lecture (see looksLikeLecture), and
+// the open web is opt-in per video: most of what people watch there is not a
 // lecture, and capturing a music video helps nobody.
 const CAPTURE_BY_DEFAULT = { udemy: true, coursera: true, deeplearning: true, local: true, youtube: false, web: false };
 
@@ -65,6 +66,7 @@ class MarginApp {
 
   reset() {
     this.meta = null;
+    this.lectureGuess = false; // YouTube: this video looks like a lecture
     this.session = null;
     this.handedOff = false;
     this.cues = [];
@@ -221,6 +223,11 @@ class MarginApp {
     const meta = await this.adapter.lectureInfo(video);
     if (token !== this.switchToken) return; // superseded by a faster navigation
     this.meta = meta;
+    // Only when you have not chosen for this site yourself.
+    if (this.adapter.isLecture && this.captureSettings[this.platform] === undefined) {
+      this.lectureGuess = await this.adapter.isLecture(meta).catch(() => false);
+      if (token !== this.switchToken) return;
+    }
     this.panel.setLecture(meta);
     this.listen(video);
     this.observeVideo(video);
@@ -253,6 +260,7 @@ class MarginApp {
       // A course lecture, or one you chose to capture before: keep capturing,
       // notes or not, so a rewatch fills in whatever the first watch missed.
       this.startCapture();
+      if (this.lectureGuess && !this.panel.expanded) this.panel.toast('This looks like a lecture, so Margin is capturing it.', 4000);
     } else {
       this.panel.setSpeech('Not capturing', 'ok');
       this.panel.showNoteEmpty('Press "Capture this lecture" to collect its slides and speech. '
@@ -264,7 +272,7 @@ class MarginApp {
 
   /** Course platforms capture on their own; everything else waits for you. */
   armed() {
-    return this.captureSettings[this.platform] ?? CAPTURE_BY_DEFAULT[this.platform] ?? false;
+    return this.captureSettings[this.platform] ?? (this.lectureGuess || CAPTURE_BY_DEFAULT[this.platform]) ?? false;
   }
 
   async openSession(summary, token) {

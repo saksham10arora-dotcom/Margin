@@ -66,6 +66,58 @@ async function youtubeTitle(id) {
   return tab && tab !== 'YouTube' ? tab : `YouTube video ${id}`;
 }
 
+// --- Is this YouTube video a lecture? ------------------------------------------
+//
+// YouTube files every video under a category, and "Education" is the strong
+// signal. The page's own category tag goes stale when you click from one video
+// to the next (it still says "Music" on a lecture), so Margin reads it from the
+// video's own page instead, once per video.
+
+const NEVER_LECTURE = new Set(['Music', 'Gaming', 'Comedy', 'Entertainment', 'Sports', 'Film & Animation',
+  'Pets & Animals', 'Autos & Vehicles', 'Travel & Events']);
+const SOMETIMES_LECTURE = new Set(['Science & Technology', 'Howto & Style', 'People & Blogs',
+  'News & Politics', 'Nonprofits & Activism']);
+const LECTURE_WORDS = new RegExp('\\b(lectures?|lessons?|tutorials?|course|crash course|explained|explainer|'
+  + 'introduction to|intro to|walkthrough|from scratch|for beginners|masterclass|bootcamp|derivation|'
+  + 'proof|theorem|seminar|(lec|class|week|module|chapter|unit) \\d+|part \\d+ of)\\b', 'i');
+const TOPIC_WORDS = new RegExp('\\b(math|maths|mathematics|calculus|algebra|geometry|statistics|probability|'
+  + 'physics|chemistry|biology|economics|finance|algorithms?|data structures?|machine learning|deep learning|'
+  + 'neural networks?|transformers?|llms?|reinforcement learning|computer science|programming|coding|python|'
+  + 'c\\+\\+|javascript|rust|sql|operating systems?|compilers?|databases?|quantum)(?![\\w+])', 'i');
+
+/** Category and tags of a video, from the HTML of its own watch page. */
+export function parseWatchPage(html) {
+  const category = html.match(/itemprop="genre" content="([^"]+)"/)?.[1]
+    ?? html.match(/"category":"([^"]+)"/)?.[1] ?? null;
+  let keywords = [];
+  try { keywords = JSON.parse(`[${html.match(/"keywords":\[([^\]]*)\]/)?.[1] ?? ''}]`); } catch { /* none */ }
+  return { category: category?.replace(/&amp;/g, '&') ?? null, keywords };
+}
+
+/**
+ * True when a video looks like a lecture: in the Education category, part of an
+ * official course, or titled like a lesson. Music, games and the like never are.
+ */
+export function looksLikeLecture({ category, title, channel, keywords = [], course = false }) {
+  if (course) return true;
+  if (category === 'Education') return true;
+  if (NEVER_LECTURE.has(category)) return false;
+  const words = `${title || ''} ${channel || ''}`;
+  if (LECTURE_WORDS.test(words)) return true;
+  return SOMETIMES_LECTURE.has(category) && TOPIC_WORDS.test(`${words} ${keywords.join(' ')}`);
+}
+
+const youtubeFacts = new Map(); // video id -> Promise<{category, keywords}>
+
+function youtubePageFacts(id) {
+  if (!youtubeFacts.has(id)) {
+    youtubeFacts.set(id, fetch(`/watch?v=${encodeURIComponent(id)}`)
+      .then((r) => (r.ok ? r.text() : ''))
+      .then(parseWatchPage)
+      .catch(() => ({ category: null, keywords: [] })));
+  }
+  return youtubeFacts.get(id);
+}
 
 const youtube = {
   lectureKey: () => (location.pathname === '/watch' ? new URLSearchParams(location.search).get('v') : null),
@@ -107,6 +159,17 @@ const youtube = {
       url: `https://www.youtube.com/watch?v=${id}${playlist ? `&list=${listId}` : ''}`,
       author: clean(document.querySelector('#channel-name a')?.textContent) || null,
     };
+  },
+
+  /** Whether to capture this video without being asked (see looksLikeLecture). */
+  async isLecture(meta) {
+    const facts = await youtubePageFacts(meta.lecture_id);
+    return looksLikeLecture({
+      ...facts,
+      title: meta.lecture_title,
+      channel: meta.author,
+      course: /^OL[\w-]+$/.test(new URLSearchParams(location.search).get('list') || ''), // an official course
+    });
   },
 
   async captions(meta, bridge) {
@@ -288,7 +351,10 @@ const udemy = {
 
 // --- DeepLearning.AI -----------------------------------------------------------
 //
-// Lessons live at learn.deeplearning.ai/courses/<course>/lesson/<lesson>/<name>.
+// Lessons live at learn.deeplearning.ai/courses/<course>/lesson/<lesson>/<name>,
+// and the long specializations (Deep Learning, Machine Learning, ...) at
+// learn.deeplearning.ai/specializations/<specialization>/lesson/<lesson>/<name>,
+// where the lesson belongs to one of the specialization's courses.
 // The site's own API (the tRPC calls its pages make) gives the course with its
 // modules and lessons, and each video's caption files. The page only has the
 // course as it was when it loaded, and it moves between lessons without
@@ -313,15 +379,44 @@ function loadDlaiCourse(slug) {
   return dlaiCourses.get(slug);
 }
 
+const dlaiSpecs = new Map(); // specialization slug -> Promise<specialization>
+
+function loadDlaiSpec(slug) {
+  if (!dlaiSpecs.has(slug)) {
+    dlaiSpecs.set(slug, dlaiApi('course.getSpecialization', { specializationSlug: slug }).catch((e) => {
+      dlaiSpecs.delete(slug);
+      throw e;
+    }));
+  }
+  return dlaiSpecs.get(slug);
+}
+
 export function dlaiPath(pathname) {
   const m = pathname.match(/^\/courses\/([^/]+)\/lesson\/([^/]+)/);
-  return m ? { course: m[1], lesson: m[2] } : null;
+  if (m) return { course: m[1], lesson: m[2] };
+  const s = pathname.match(/^\/specializations\/([^/]+)\/lesson\/([^/]+)/);
+  return s ? { spec: s[1], lesson: s[2] } : null;
+}
+
+/** The specialization course a lesson is in (a specialization is several courses). */
+export function dlaiCourseInSpec(spec, lessonSlug) {
+  return (spec?.courses || []).find((c) => c?.lessons?.[lessonSlug]) || null;
+}
+
+/** The course this address is about, and its slug: { course, slug, base } or null. */
+async function dlaiResolve(at) {
+  if (!at) return null;
+  if (at.course) return { course: await loadDlaiCourse(at.course), slug: at.course, base: `courses/${at.course}` };
+  const course = dlaiCourseInSpec(await loadDlaiSpec(at.spec), at.lesson);
+  if (!course?.slug) return null;
+  dlaiCourses.set(course.slug, Promise.resolve(course)); // captions look it up by its own slug
+  return { course, slug: course.slug, base: `specializations/${at.spec}` };
 }
 
 // Videos, and videos with a notebook beside them; not notebooks, quizzes or readings.
 const isDlaiVideo = (lesson) => /video/.test(lesson?.type || '');
 
-export function dlaiLessonMeta(course, courseSlug, lessonSlug) {
+export function dlaiLessonMeta(course, courseSlug, lessonSlug, base = `courses/${courseSlug}`) {
   const lesson = course?.lessons?.[lessonSlug];
   const modules = course?.listing || [];
   const at = modules.findIndex((m) => (m.content || []).some((c) => c.key === lessonSlug));
@@ -338,17 +433,17 @@ export function dlaiLessonMeta(course, courseSlug, lessonSlug) {
     section_title: mod ? (mod.name || mod.moduleLabel || null) : null,
     section_index: mod ? at + 1 : null,
     duration_sec: lesson?.time ?? null,
-    url: `https://learn.deeplearning.ai/courses/${courseSlug}/lesson/${lessonSlug}/${name}`,
+    url: `https://learn.deeplearning.ai/${base}/lesson/${lessonSlug}/${name}`,
     author: partners.join(', ') || null,
   };
 }
 
 /** Videos the site counts as finished (progress 100), in course order. */
-export function dlaiFinished(course, courseSlug) {
+export function dlaiFinished(course, courseSlug, base) {
   return Object.values(course?.lessons || {})
     .filter((l) => isDlaiVideo(l) && l.progress === 100)
     .sort((a, b) => a.index - b.index)
-    .map((l) => dlaiLessonMeta(course, courseSlug, l.slug));
+    .map((l) => dlaiLessonMeta(course, courseSlug, l.slug, base));
 }
 
 /** A video's caption files: its `subtitle` is JSON, {"en-us": {"URI", "NAME"}, ...}. */
@@ -367,26 +462,27 @@ export function dlaiTracks(subtitle) {
 const deeplearning = {
   lectureKey: () => {
     const at = dlaiPath(location.pathname);
-    return at ? `${at.course}/${at.lesson}` : null;
+    return at ? `${at.course || at.spec}/${at.lesson}` : null;
   },
 
   async finishedLectures() {
-    const at = dlaiPath(location.pathname);
-    if (!at) return [];
-    return dlaiFinished(await loadDlaiCourse(at.course), at.course);
+    const found = await dlaiResolve(dlaiPath(location.pathname));
+    return found ? dlaiFinished(found.course, found.slug, found.base) : [];
   },
 
   async lectureInfo(video) {
     const at = dlaiPath(location.pathname);
     const base = {
-      platform: 'deeplearning', course_id: at?.course ?? null, lecture_id: at?.lesson ?? null,
+      platform: 'deeplearning', course_id: at?.course ?? at?.spec ?? null, lecture_id: at?.lesson ?? null,
       url: location.href.split('#')[0].split('?')[0],
       duration_sec: video && Number.isFinite(video.duration) ? Math.round(video.duration) : null,
     };
     const fallback = { ...base, lecture_title: clean(document.title.replace(/ - DeepLearning\.AI$/, '')) };
     if (!at) return fallback;
     try {
-      const meta = dlaiLessonMeta(await loadDlaiCourse(at.course), at.course, at.lesson);
+      const found = await dlaiResolve(at);
+      if (!found) return fallback;
+      const meta = dlaiLessonMeta(found.course, found.slug, at.lesson, found.base);
       return { ...meta, url: base.url, duration_sec: base.duration_sec ?? meta.duration_sec };
     } catch {
       return fallback;

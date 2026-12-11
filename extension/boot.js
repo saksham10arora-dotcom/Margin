@@ -71,7 +71,7 @@
     const host = location.hostname;
     if (/(^|\.)udemy\.com$/.test(host)) return /\/learn\/lecture\//.test(location.pathname);
     if (/(^|\.)coursera\.org$/.test(host)) return /\/lecture\//.test(location.pathname);
-    if (/(^|\.)deeplearning\.ai$/.test(host)) return /^\/courses\/[^/]+\/lesson\//.test(location.pathname);
+    if (/(^|\.)deeplearning\.ai$/.test(host)) return /^\/(courses|specializations)\/[^/]+\/lesson\//.test(location.pathname);
     if (/(^|\.)youtube\.com$/.test(host)) return location.pathname === '/watch';
     return false;
   };
