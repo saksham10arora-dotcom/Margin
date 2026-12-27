@@ -20,9 +20,11 @@ import json
 _json = json  # `json` is also the request body's name in _gemini_post
 import logging
 import os
+import queue
 import re
 import subprocess
 import tempfile
+import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -372,6 +374,135 @@ def _gemini(prompt, pictures, max_tokens, temperature, progress=None, models=Non
                 continue
             break
     raise Busy(last or "every Gemini model is unavailable")
+
+
+# --- a quick answer, for when you are waiting for it --------------------------------
+#
+# A note can take a minute: it is written behind your back. A question cannot.
+# The note's first model was measured at 45 seconds before its first word, all
+# of it thinking, while others answered the same question in 2 to 8. So a short
+# question goes to a model told not to think long, and if it has said nothing
+# after a few seconds another one starts beside it: the first to speak answers.
+QUICK_MODELS = [tuple(m.split(":")) for m in _models(
+    "MARGIN_QUICK_MODELS", "gemini-3-flash-preview:minimal,gemini-3.5-flash:low,gemini-3.1-flash-lite:low")]
+QUICK_HEAD_START = 3.0
+QUICK_SILENCE = 25
+
+
+def _gemini_first() -> bool:
+    """Is Gemini on automatic what this person has first in their order?"""
+    first = next(iter(engine_chain()), None)
+    if isinstance(first, dict):
+        return first.get("provider") == "google" and first.get("model") == "auto"
+    return first == "gemini"
+
+
+def quick(prompt: str, pictures: list[Picture] | None = None, max_tokens: int = 4000, temperature: float = 0.2,
+          accept=None, on_text=None) -> tuple[str, str]:
+    """Like generate(), for an answer someone is waiting for. `on_text(piece)`
+    gets it as it is written, and `on_text(None)` when what was sent so far has
+    to be taken back (that model stopped half way and another starts over).
+    Only when Gemini is first in your order: with another model first, that is
+    the one you asked for, and it answers."""
+    say = on_text or (lambda _piece: None)
+    keys = list(dict.fromkeys(k for name in ("GEMINI_API_KEY", "GOOGLE_API_KEY", "GOOGLE_GENERATIVE_AI_API_KEY") for k in load_api_keys(name)))
+    if not (keys and QUICK_MODELS and _gemini_first()):
+        text, label = generate(prompt, pictures=pictures, max_tokens=max_tokens, temperature=temperature, accept=accept)
+        say(text)
+        return text, label
+    parts: list[dict] = [{"text": prompt}]
+    for pic in pictures or []:
+        parts += [{"text": f"[{pic.label}]"}, {"inline_data": {"mime_type": pic.mime, "data": base64.b64encode(pic.data).decode()}}]
+    global _gemini_turn
+    turn = _gemini_turn
+    _gemini_turn += 1
+    events: queue.Queue = queue.Queue()
+    stop = [threading.Event() for _ in QUICK_MODELS]
+
+    def run(i: int) -> None:
+        model, level = QUICK_MODELS[i][0], (QUICK_MODELS[i] + ("low",))[1]
+        config = {"maxOutputTokens": max(max_tokens, 4000), "temperature": temperature, "thinkingConfig": {"thinkingLevel": level}}
+        why = "no key"
+        for k in range(len(keys)):
+            if stop[i].is_set():
+                return
+            try:
+                with httpx.stream("POST", f"{GEMINI_URL}/{model}:streamGenerateContent?alt=sse",
+                                  headers={"x-goog-api-key": keys[(turn + i + k) % len(keys)]},
+                                  json={"contents": [{"role": "user", "parts": parts}], "generationConfig": config},
+                                  timeout=httpx.Timeout(QUICK_SILENCE, connect=10)) as resp:
+                    if resp.status_code != 200:
+                        resp.read()
+                        why = f"HTTP {resp.status_code}"
+                        if resp.status_code == 429:
+                            continue
+                        break
+                    finish = None
+                    for line in resp.iter_lines():
+                        if stop[i].is_set():
+                            return
+                        if not line.startswith("data:"):
+                            continue
+                        event = _json.loads(line[5:])
+                        if "error" in event:
+                            raise ValueError(str(event["error"].get("message"))[:120])
+                        cand = (event.get("candidates") or [{}])[0]
+                        piece = "".join(p.get("text", "") for p in cand.get("content", {}).get("parts", []) if not p.get("thought"))
+                        finish = cand.get("finishReason") or finish
+                        if piece:
+                            events.put(("text", i, piece))
+                    if finish == "STOP":
+                        events.put(("done", i, ""))
+                        return
+                    why = f"stopped early ({finish})"
+                    break
+            except (httpx.HTTPError, ValueError) as e:
+                why = f"{type(e).__name__}: {str(e)[:120]}"
+                break
+        events.put(("failed", i, why))
+
+    started, failed, said = 0, set(), {}
+    winner = None
+    next_start = time.monotonic()
+    deadline = time.monotonic() + 90
+    try:
+        while len(failed) < len(QUICK_MODELS) and time.monotonic() < deadline:
+            if winner is None and started < len(QUICK_MODELS) and (time.monotonic() >= next_start or len(failed) == started):
+                threading.Thread(target=run, args=(started,), daemon=True).start()
+                started += 1
+                next_start = time.monotonic() + QUICK_HEAD_START
+            try:
+                kind, i, piece = events.get(timeout=0.1)
+            except queue.Empty:
+                continue
+            if i in failed or (winner is not None and i != winner):
+                continue
+            if kind == "text":
+                if winner is None:
+                    winner = i
+                    for j, flag in enumerate(stop):
+                        if j != i and j < started:
+                            flag.set()
+                            failed.add(j)
+                said[i] = said.get(i, "") + piece
+                say(piece)
+                continue
+            text = said.get(i, "")
+            if kind == "done" and text.strip() and (accept is None or accept(text)):
+                return text, QUICK_MODELS[i][0]
+            logger.warning("Quick answer from %s not used: %s", QUICK_MODELS[i][0], piece or "incomplete")
+            failed.add(i)
+            if winner == i:
+                winner, next_start = None, 0.0
+                say(None)
+    finally:
+        for flag in stop:
+            flag.set()
+    if winner is not None:
+        say(None)
+    text, label = generate(prompt, pictures=pictures, max_tokens=max_tokens, temperature=temperature, accept=accept)
+    say(text)
+    return text, label
 
 
 # --- OpenRouter (any vision model, OpenAI-compatible) -------------------------

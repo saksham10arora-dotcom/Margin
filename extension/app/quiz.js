@@ -29,15 +29,20 @@ export class Quiz {
     if (!this.done) this.flipped = !this.flipped;
   }
 
-  /** You knew it: it leaves the round. You did not: it comes back at the end. */
+  /**
+   * You knew it: it leaves the round. You did not: it comes back at the end.
+   * Returns the card if this was your first answer to it this round.
+   */
   grade(knew) {
-    if (this.done || !this.flipped) return;
+    if (this.done || !this.flipped) return null;
     const i = this.queue.shift();
+    const first = !this.missed.has(i); // only the first answer says what you remembered
     if (knew) this.known += 1;
     else {
       this.missed.add(i);
       this.queue.push(i);
     }
     this.flipped = false;
+    return first ? this.cards[i] : null;
   }
 }

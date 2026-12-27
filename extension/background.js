@@ -41,6 +41,11 @@ async function handle(msg, sender) {
       await chrome.tabs.create({ url: chrome.runtime.getURL('settings.html') + (hash ? `#${hash}` : '') });
       return { ok: true };
     }
+    case 'open-library': {
+      const hash = typeof msg.hash === 'string' && msg.hash.length < 2000 ? msg.hash : '';
+      await openLibrary(hash);
+      return { ok: true };
+    }
     case 'mute-tab': {
       // Only this tab: Chrome's own "Mute site" would silence every YouTube tab.
       const tab = await chrome.tabs.update(sender.tab.id, { muted: msg.muted !== false });
@@ -201,6 +206,38 @@ async function fetchCaptionText(url) {
     return { ok: false };
   }
 }
+
+// --- the library: everything you have watched -------------------------------------
+
+async function openLibrary(hash = '') {
+  const page = chrome.runtime.getURL('library.html');
+  // One library tab is enough: an open one is brought to the front.
+  const [open] = await chrome.runtime.getContexts({ contextTypes: ['TAB'] }).then((all) => all.filter((c) => c.documentUrl?.startsWith(page))).catch(() => []);
+  if (open && !hash) {
+    await chrome.tabs.update(open.tabId, { active: true });
+    await chrome.windows.update(open.windowId, { focused: true });
+    return;
+  }
+  await chrome.tabs.create({ url: page + (hash ? `#${hash}` : '') });
+}
+
+// "mg" in the address bar: the moments that match as you type, or a question
+// for the library on Enter.
+const xml = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&apos;' })[c]);
+chrome.omnibox.setDefaultSuggestion({ description: 'Ask everything you have watched with Margin: %s' });
+chrome.omnibox.onInputChanged.addListener(async (text, suggest) => {
+  if (text.trim().length < 2) return;
+  const res = await sidecarJson('GET', `/shelf/search?q=${encodeURIComponent(text.trim())}`);
+  suggest((res.data?.results || []).flatMap((r) => r.moments.slice(0, 2)).filter((m) => m.url).slice(0, 6).map((m) => ({
+    content: m.url,
+    description: `${xml(m.head || m.title)} <dim>${xml(m.title)}${m.at ? ` at ${m.at}` : ''}</dim>`,
+  })));
+});
+chrome.omnibox.onInputEntered.addListener(async (text, where) => {
+  const url = /^https?:\/\//.test(text) ? text : `${chrome.runtime.getURL('library.html')}${text.trim() ? `#q=${encodeURIComponent(text.trim())}` : ''}`;
+  if (where === 'currentTab') await chrome.tabs.update({ url });
+  else await chrome.tabs.create({ url, active: where === 'newForegroundTab' });
+});
 
 // --- opening the panel -----------------------------------------------------------
 

@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Margin</title>
+  <link rel="icon" href="icons/icon48.png">
+  <link rel="stylesheet" href="vendor/katex.min.css">
+  <link rel="stylesheet" href="library/library.css">
+</head>
+<body>
+  <header class="row head">
+    <div class="m"><a class="brand" href="#">Margin</a></div>
+    <nav class="c" aria-label="Margin">
+      <a href="#" data-view="notebook">Notebook</a>
+      <a href="#exams" data-view="exams">Exams</a>
+      <a href="#lectures" data-view="lectures">Lectures</a>
+      <span class="grow"></span>
+      <button class="plain" id="theme" type="button">Night</button>
+      <a class="plain" href="settings.html">Settings</a>
+    </nav>
+  </header>
+  <main id="main"></main>
+  <div id="slip" class="slip" role="dialog" aria-label="Topic" hidden></div>
+  <script src="vendor/marked.min.js"></script>
+  <script src="vendor/katex.min.js"></script>
+  <script src="vendor/auto-render.min.js"></script>
+  <script type="module" src="library/main.js"></script>
+</body>
+</html>

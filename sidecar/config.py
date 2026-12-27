@@ -123,3 +123,8 @@ def key_location(env_name: str) -> str | None:
 
 def load_gemini_api_keys() -> list[str]:
     return load_api_keys("GEMINI_API_KEY")
+
+
+def get_vault_path() -> Path:
+    """The vault, as a dependency of every route that needs it (tests give their own)."""
+    return VAULT_PATH

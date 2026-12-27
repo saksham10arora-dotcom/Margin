@@ -33,6 +33,7 @@ const ICON = {
   chevron: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 6 6 6-6 6"/></svg>',
   redo: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-3-6.7L21 8"/><path d="M21 3v5h-5"/></svg>',
   code: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m16 18 6-6-6-6M8 6l-6 6 6 6"/></svg>',
+  library: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="3" width="16" height="18" rx="2"/><path d="M9 3v18M12.5 8H17M12.5 12H17"/></svg>',
   ask: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14M13 6l6 6-6 6"/></svg>',
   mic: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>',
   stop: '<svg viewBox="0 0 24 24" fill="currentColor"><rect x="7" y="7" width="10" height="10" rx="2"/></svg>',
@@ -86,6 +87,7 @@ export class Panel {
         <header class="head">
           <div class="brand"><span class="dot" id="live-dot"></span>Margin</div>
           <div class="head-actions">
+            <button class="library-btn" id="library" title="Everything you have watched: ask, exams, memory">${ICON.library}Library</button>
             <button class="icon-btn" id="collapse" aria-label="Collapse panel" title="Collapse (Alt+Shift+M)">${ICON.collapse}</button>
             <button class="icon-btn" id="close" aria-label="Close panel" title="Close">${ICON.close}</button>
           </div>
@@ -143,15 +145,6 @@ export class Panel {
           </section>
           <section class="view" data-view="crux" hidden>
             <div id="crux-area"></div>
-            <form class="ask" id="ask" hidden>
-              <label class="ask-label" for="ask-input">Ask the lecture</label>
-              <div class="ask-row">
-                <input id="ask-input" type="text" maxlength="600" autocomplete="off" spellcheck="true"
-                  placeholder="Anything it covered. Answers link to the moment.">
-                <button class="ask-go" type="submit" aria-label="Ask">${ICON.ask}</button>
-              </div>
-            </form>
-            <div id="answers"></div>
           </section>
           <section class="view" data-view="quiz" hidden><div id="quiz-area"></div></section>
           <section class="view" data-view="code" hidden><div id="code-area"></div></section>
@@ -164,6 +157,19 @@ export class Panel {
           </section>
           <section class="view" data-view="models" hidden><div id="models-area"></div></section>
         </div>
+        <section class="help" id="help" aria-label="Ask about this lecture" hidden>
+          <div class="answers" id="answers" hidden></div>
+          <div class="help-now" id="help-now">
+            <button type="button" data-help="explain">Explain this</button>
+            <button type="button" data-help="missed">What did I miss?</button>
+            <button type="button" class="help-hide" id="answers-hide" hidden>Hide answers</button>
+          </div>
+          <form class="ask-row" id="ask">
+            <input id="ask-input" type="text" maxlength="600" autocomplete="off" spellcheck="true" aria-label="Ask the lecture"
+              placeholder="Ask about this lecture">
+            <button class="ask-go" type="submit" aria-label="Ask">${ICON.ask}</button>
+          </form>
+        </section>
         <footer class="foot">
           <button class="primary" id="primary"></button>
           <button class="auto" id="auto" aria-pressed="true" title="Write the notes automatically when a lecture ends">
@@ -228,6 +234,12 @@ export class Panel {
       this.$('ask-input').value = '';
       this.h.onAsk?.(q);
     });
+    this.$('help-now').addEventListener('click', (e) => {
+      const kind = e.target.closest('[data-help]')?.dataset.help;
+      if (kind) this.h.onHelp?.(kind);
+    });
+    this.$('answers-hide').addEventListener('click', () => this.showAnswers(false));
+    this.$('library').addEventListener('click', () => this.h.onMenu('library'));
     this.$('quiz-area').addEventListener('keydown', (e) => this.quizKey(e));
     this.wireComposer();
     this.$('body').addEventListener('click', (e) => {
@@ -290,6 +302,7 @@ export class Panel {
     this.root.querySelectorAll('.tab').forEach((t) => t.setAttribute('aria-selected', String(t.dataset.view === view)));
     this.root.querySelectorAll('.view').forEach((v) => { v.hidden = v.dataset.view !== view; });
     body.scrollTop = this.scrolls[view] || 0;
+    this.placeHelp();
     this.h.onView(view);
   }
 
@@ -327,8 +340,9 @@ export class Panel {
     this.$('note-area').innerHTML = '';
     this.$('code-area').innerHTML = '';
     this.$('crux-area').innerHTML = '';
-    this.$('answers').innerHTML = '';
-    this.$('ask').hidden = true;
+    this.setAskable(false);
+    this.$('answers').replaceChildren();
+    this.showAnswers(false);
     this.$('quiz-area').innerHTML = '';
     this.quiz = null;
     this.$('mine-list').innerHTML = '';
@@ -423,6 +437,12 @@ export class Panel {
     if (this.view === 'live' && nearBottom) card.scrollIntoView({ block: 'end', behavior: 'smooth' });
   }
 
+  /** A capture the next one took the place of (a terminal that scrolled on). */
+  removeCard(id) {
+    this.cards.get(id)?.remove();
+    this.cards.delete(id);
+  }
+
   updateCardTexts(textFor) {
     for (const [, card] of this.cards) {
       const text = textFor(Number(card.dataset.t));
@@ -514,7 +534,28 @@ export class Panel {
 
   /** Asking works as soon as there is a lecture to ask about, notes or not. */
   setAskable(yes) {
-    this.$('ask').hidden = !yes;
+    if (this.askable === yes) return;
+    this.askable = yes;
+    this.placeHelp();
+  }
+
+  /** Asking is at the bottom of the views you read or watch in; the two buttons
+   *  are about the moment on the screen, so only where a video is playing. */
+  placeHelp() {
+    this.$('help').hidden = !this.askable || !['live', 'note', 'crux'].includes(this.view);
+    this.$('help-now').querySelectorAll('[data-help]').forEach((b) => { b.hidden = !this.watching; });
+  }
+
+  setWatching(yes) {
+    if (this.watching === yes) return;
+    this.watching = yes;
+    this.placeHelp();
+  }
+
+  showAnswers(yes) {
+    const any = yes && this.$('answers').childElementCount > 0;
+    this.$('answers').hidden = !any;
+    this.$('answers-hide').hidden = !any;
   }
 
   /** A question, and its answer once it comes (null while waiting). */
@@ -533,15 +574,15 @@ export class Panel {
       : error ? `<div class="error-box">${escapeHtml(answer)}</div>` : `<div class="note">${renderMarkdown(answer)}</div>`;
     item.innerHTML = `<p class="question">${escapeHtml(question)}</p>${body}`;
     this.math(item);
-    // The answer lands below the crux: keep the question at the top of the view
-    // as you ask, and again when the answer arrives and makes it taller.
-    if (created || item === this.$('answers').firstElementChild) item.scrollIntoView({ block: 'start' });
+    // The newest answer is on top, above the box you asked it in.
+    if (created) this.showAnswers(true);
+    if (created || item === this.$('answers').firstElementChild) this.$('answers').scrollTop = 0;
   }
 
   // --- the quiz ------------------------------------------------------------------------
 
   /** state: 'later', 'none' (no cards yet), 'making', or 'ready' with cards. */
-  showQuiz({ state, cards = [], stale = false }) {
+  showQuiz({ state, cards = [], stale = false, own = false }) {
     const area = this.$('quiz-area');
     if (state === 'later') {
       area.innerHTML = `<div class="empty"><strong>Flashcards come from the notes.</strong>`
@@ -560,6 +601,7 @@ export class Panel {
     }
     this.quiz = new Quiz(cards);
     this.quizStale = stale;
+    this.quizOwn = own; // the note's own questions, not cards made for Anki
     this.drawQuiz();
   }
 
@@ -569,7 +611,9 @@ export class Panel {
     const total = q.cards.length;
     const stale = this.quizStale
       ? '<p class="quiz-stale">The note changed since these were made. <a href="#" data-study="make-cards">Make new ones</a></p>' : '';
-    const foot = `<div class="quiz-foot"><button class="primary" data-kind="quiet" data-study="export-cards">${ICON.download}Export to Anki</button></div>${ANKI_HELP}`;
+    const foot = this.quizOwn
+      ? `<div class="quiz-foot"><button class="primary" data-kind="quiet" data-study="make-cards">${ICON.cards}Make flashcards for Anki</button></div>${ANKI_HELP}`
+      : `<div class="quiz-foot"><button class="primary" data-kind="quiet" data-study="export-cards">${ICON.download}Export to Anki</button></div>${ANKI_HELP}`;
     if (q.done) {
       const again = q.missed.size;
       area.innerHTML = `${stale}<div class="quiz-done">
@@ -612,7 +656,11 @@ export class Panel {
     else if (act === 'export-cards') this.h.onExportCards?.();
     else if (!this.quiz) return;
     else if (act === 'flip') { this.quiz.flip(); this.drawQuiz(); }
-    else if (act === 'again' || act === 'knew') { this.quiz.grade(act === 'knew'); this.drawQuiz(); }
+    else if (act === 'again' || act === 'knew') {
+      const card = this.quiz.grade(act === 'knew');
+      if (card) this.h.onGraded?.(card, act === 'knew');
+      this.drawQuiz();
+    }
     else if (act === 'restart') { this.quiz = new Quiz(this.quiz.cards); this.drawQuiz(); }
   }
 

@@ -34,7 +34,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 function findChrome() {
   const base = path.join(os.homedir(), '.cache/puppeteer/chrome');
-  const v = readdirSync(base).find((d) => d.startsWith('mac_arm-131'));
+  const v = readdirSync(base).filter((d) => d.startsWith('mac_arm-')).sort((a, b) => b.localeCompare(a, 'en', { numeric: true }))[0];
   return path.join(base, v, 'chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing');
 }
 
@@ -105,9 +105,9 @@ try {
   await waitFor(() => fetch(`${SIDECAR}/health`).then((r) => r.ok), 'sidecar');
   server = serve(lectureDir);
   browser = await puppeteer.launch({
+    pipe: true, enableExtensions: [testExtension()],
     executablePath: findChrome(), headless: 'new', protocolTimeout: 60000,
-    args: [`--disable-extensions-except=${testExtension()}`, `--load-extension=${path.join(work, 'extension')}`,
-      '--autoplay-policy=no-user-gesture-required', '--window-size=1500,920', `--user-data-dir=${path.join(work, 'profile')}`],
+    args: ['--autoplay-policy=no-user-gesture-required', '--window-size=1500,920', `--user-data-dir=${path.join(work, 'profile')}`],
     defaultViewport: { width: 1500, height: 920 },
   });
   const page = await browser.newPage();
@@ -132,6 +132,10 @@ try {
   log('before reload:', before.frame_count, 'slides, watched', JSON.stringify(before.watched));
 
   // --- 1. reload the extension mid-lecture --------------------------------------
+  // A browser driven over a pipe does not bring a reloaded extension back
+  // (Chrome 137 and later): --no-reload checks the second interruption alone.
+  const reach = (s) => Math.max(0, ...(s.watched || []).map(([, b]) => b));
+  if (!process.argv.includes('--no-reload')) {
   const oldWorker = await worker();
   await oldWorker.evaluate(() => chrome.runtime.reload()).catch(() => {}); // the worker dies answering
   await sleep(1500);
@@ -141,10 +145,10 @@ try {
   const t0 = await page.evaluate(() => document.querySelector('video').currentTime);
   await sleep(9000); // well past the 10 s watched-post interval
   const afterReload = await session();
-  const reach = (s) => Math.max(0, ...(s.watched || []).map(([, b]) => b));
   checks.onePanelAfterReload = await page.evaluate(() => document.querySelectorAll('margin-panel').length) === 1;
   checks.keepsCapturingAfterReload = reach(afterReload) > t0;
   log('after reload: panels ok =', checks.onePanelAfterReload, '| watched', JSON.stringify(afterReload.watched), '| video was at', t0.toFixed(1));
+  }
 
   // --- 2. the sidecar goes away and comes back ----------------------------------
   side.kill();

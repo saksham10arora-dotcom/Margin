@@ -14,10 +14,11 @@ import puppeteer from 'puppeteer-core';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const base = path.join(os.homedir(), '.cache/puppeteer/chrome');
-const exe = path.join(base, readdirSync(base).find((d) => d.startsWith('mac_arm-131')), 'chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing');
+const exe = path.join(base, readdirSync(base).filter((d) => d.startsWith('mac_arm-')).sort((a, b) => b.localeCompare(a, 'en', { numeric: true }))[0], 'chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing');
 const prof = mkdtempSync(path.join(os.tmpdir(), 'margin-close-'));
-const browser = await puppeteer.launch({ executablePath: exe, headless: 'new',
-  args: [`--disable-extensions-except=${ROOT}/extension`, `--load-extension=${ROOT}/extension`, `--user-data-dir=${prof}`, '--autoplay-policy=no-user-gesture-required'],
+const browser = await puppeteer.launch({ pipe: true, enableExtensions: [`${ROOT}/extension`],
+    executablePath: exe, headless: 'new',
+  args: [`--user-data-dir=${prof}`, '--autoplay-policy=no-user-gesture-required'],
   defaultViewport: { width: 1500, height: 920 } });
 const out = {};
 try {

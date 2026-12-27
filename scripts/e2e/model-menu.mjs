@@ -39,7 +39,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 function findChrome() {
   const base = path.join(os.homedir(), '.cache/puppeteer/chrome');
-  const v = readdirSync(base).find((d) => d.startsWith('mac_arm-131'));
+  const v = readdirSync(base).filter((d) => d.startsWith('mac_arm-')).sort((a, b) => b.localeCompare(a, 'en', { numeric: true }))[0];
   return path.join(base, v, 'chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing');
 }
 
@@ -112,9 +112,9 @@ try {
   await waitFor(() => fetch(`${SIDECAR}/health`).then((r) => r.ok), 'sidecar');
   server = serve(lectureDir);
   browser = await puppeteer.launch({
+    pipe: true, enableExtensions: [testExtension()],
     executablePath: findChrome(), headless: 'new', protocolTimeout: 90000,
-    args: [`--disable-extensions-except=${testExtension()}`, `--load-extension=${path.join(work, 'extension')}`,
-      '--autoplay-policy=no-user-gesture-required', '--window-size=1500,920', `--user-data-dir=${path.join(work, 'profile')}`],
+    args: ['--autoplay-policy=no-user-gesture-required', '--window-size=1500,920', `--user-data-dir=${path.join(work, 'profile')}`],
     defaultViewport: { width: 1500, height: 920, deviceScaleFactor: process.argv.includes('--hidpi') ? 2 : 1 },
   });
   const page = await browser.newPage();

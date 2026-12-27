@@ -119,6 +119,26 @@ PAPER_KEEP = 0.7            # share of a filmed page's dark writing still there 
 PAPER_MIN_DARK = 150        # fewer dark marks (FINE_SIZE pixels) than this is too little to judge a page by
 PAPER_MAX_HAND = 0.7        # with more of the frame under the writer's hands than this, too little page is left to judge
 
+# A terminal, an editor, a long page being scrolled: every command typed moves
+# all the lines up, so every screen was a new picture. A real 72 minute shell
+# lecture kept 378 "slides", and one where only the cursor moved kept 277. So
+# while captures come in a rush, one is let go when every line on it can be read
+# on its neighbours, wherever those lines have scrolled to. A lecture of slides
+# never captures this fast, so none of this ever touches one.
+RUSH_CAPTURES = 3           # this many captures already kept
+RUSH_SECONDS = 90           # within this long is a rush
+SCREEN = (640, 360)         # letters are still letters at this size
+CELL = (12, 40)             # rows and columns of a patch: a line high, a few letters wide
+CELL_MARKS = 10             # fewer edge pixels than this in a patch is a speck or the mouse
+CELL_SHOWN = 0.75           # share of a patch's edges found on the other screen for it to be there too
+UNSEEN = 0.10               # share of a screen's marks that may be missing (a half typed word, a cursor)
+UNSEEN_CELLS = 8            # and no more patches than this
+# Each step may lose a cursor's worth, and thirty steps lost a screenful: every
+# screen let go since the last kept one is held on to and checked again.
+OWED_CELLS = 4
+OWED_MOST = 24
+
+_owed: dict[str, list[np.ndarray]] = {}  # per lecture: the screens let go since the last one kept
 _locks: dict[str, threading.Lock] = {}
 _locks_guard = threading.Lock()
 
@@ -557,6 +577,54 @@ def _sharp(bigger: np.ndarray, smaller: np.ndarray, match: tuple) -> bool:
     return _same_paper(bigger, smaller, match)
 
 
+def _edges(path: Path) -> np.ndarray:
+    """Where a screen's letters and lines are. Edges, not ink: selected text is
+    dark on light in a dark terminal, and its edges stay where they were."""
+    grey = np.asarray(Image.open(path).convert("L").resize(SCREEN, Image.BILINEAR), dtype=np.int16)
+    out = np.zeros(grey.shape, dtype=bool)
+    out[:, 1:] = np.abs(np.diff(grey, axis=1)) >= 24
+    return out
+
+
+def _per_cell(mask: np.ndarray) -> np.ndarray:
+    h, w = mask.shape
+    return mask.reshape(h // CELL[0], CELL[0], w // CELL[1], CELL[1]).sum(axis=(1, 3))
+
+
+def _scrolls(a: np.ndarray, b: np.ndarray) -> list[int]:
+    """How far down `a`'s lines may have moved on `b`: not at all, or either of
+    the two moves that line up most of them."""
+    h = a.shape[0]
+    fa, fb = (np.fft.rfft(m.astype(np.float32), 2 * h, axis=0) for m in (a, b))
+    match = np.fft.irfft((np.conj(fa) * fb).sum(axis=1), 2 * h)
+    match[[0, 1, 2, -1, -2]] = 0
+    moves = [0]
+    for _ in range(2):
+        i = int(np.argmax(match))
+        moves.append(i if i < h else i - 2 * h)
+        match[[(i + k) % (2 * h) for k in range(-3, 4)]] = 0
+    return moves
+
+
+def _unseen(screen: np.ndarray, others: list[np.ndarray]) -> tuple[float, int]:
+    """What of `screen` is on none of `others`: share of its marks, and patches."""
+    marks = _per_cell(screen)
+    shown = np.zeros(marks.shape)
+    for other in others:
+        near = _grow(other, 1)
+        for dy in _scrolls(screen, other):
+            moved = _shifted(near, -dy, 0, False)
+            shown = np.maximum(shown, _per_cell(screen & moved) / np.maximum(marks, 1))
+    real = marks >= CELL_MARKS
+    gone = real & (shown < CELL_SHOWN)
+    return float(marks[gone].sum() / max(1, marks[real].sum())), int(gone.sum())
+
+
+def _read_elsewhere(screen: np.ndarray, others: list[np.ndarray], share: float = UNSEEN, cells: int = UNSEEN_CELLS) -> bool:
+    lost, patches = _unseen(screen, others)
+    return lost <= share and patches <= cells
+
+
 def unpack_moving(packed: str | None) -> np.ndarray | None:
     """The browser's moving-area mask (64x36 bits, base64) at thumbnail size."""
     if not packed:
@@ -791,6 +859,13 @@ class Session:
                         # the hand is in the way. The kept picture stays.
                         return {**frame, "duplicate": True, "kept": False}
                     return self._replace(frames, frame, t, jpeg, image, thumb)
+            screen = self._screen(jpeg=jpeg, presenter=moving)
+            rush = [f for f in frames if abs(f["t_last"] - t) <= RUSH_SECONDS]
+            rush = rush if len(rush) >= RUSH_CAPTURES and self.status.get("state") not in ("composing", "running") else []
+            for frame in sorted(rush, key=lambda f: abs(f["t_last"] - t))[:6]:
+                other = self._screen(frame, presenter=moving)
+                if other is not None and _read_elsewhere(screen, [other], UNSEEN / 2, UNSEEN_CELLS // 2):
+                    return {**frame, "duplicate": True, "kept": False}
             # One past the highest id, not the count: after a clean-up removed
             # some, the count would hand out an id still in use.
             frame_id = f"S{max((int(f['id'][1:]) for f in frames), default=0) + 1:03d}"
@@ -800,9 +875,44 @@ class Session:
             np.save(frames_dir / f"{frame_id}.npy", thumb.astype(np.uint8))
             frames.append(record)
             frames.sort(key=lambda f: f["t"])
+            dropped = self._let_go(frames, record, screen, moving) if rush else self._keep_all()
             self._write("frames.json", frames)
             self._bump()
-            return {**record, "duplicate": False, "kept": True}
+            return {**record, "duplicate": False, "kept": True, "dropped": dropped}
+
+    def _screen(self, frame: dict | None = None, jpeg: bytes | None = None,
+                presenter: np.ndarray | None = None) -> np.ndarray | None:
+        source = io.BytesIO(jpeg) if jpeg is not None else self.root / "frames" / frame["file"]
+        if jpeg is None and not source.exists():
+            return None
+        edges = _edges(source)
+        if presenter is not None:
+            edges &= ~(np.asarray(Image.fromarray(presenter.astype(np.uint8) * 255).resize(SCREEN, Image.NEAREST)) > 127)
+        return edges
+
+    def _keep_all(self) -> list[str]:
+        _owed.pop(self.key, None)
+        return []
+
+    def _let_go(self, frames: list[dict], new: dict, screen: np.ndarray, presenter: np.ndarray | None) -> list[str]:
+        """In a rush: drop the capture before `new` when all of it can be read on
+        `new` and on the one before it, and so can every one dropped since."""
+        i = next(k for k, f in enumerate(frames) if f["id"] == new["id"])
+        if i == 0:
+            return self._keep_all()
+        last = frames[i - 1]
+        before = frames[i - 2] if i > 1 and last["t"] - frames[i - 2]["t_last"] <= 300 else None
+        middle = self._screen(last, presenter=presenter)
+        around = [screen] + [e for e in [before and self._screen(before, presenter=presenter)] if e is not None]
+        owed = _owed.get(self.key, [])
+        if (middle is None or len(owed) >= OWED_MOST or not _read_elsewhere(middle, around)
+                or not all(_read_elsewhere(o, around, UNSEEN, OWED_CELLS) for o in owed)):
+            return self._keep_all()
+        _owed[self.key] = [*owed, middle]
+        frames.remove(last)
+        for name in (last["file"], f"{last['id']}.npy"):
+            (self.root / "frames" / name).unlink(missing_ok=True)
+        return [last["id"]]
 
     def _replace(self, frames: list[dict], frame: dict, t: float, jpeg: bytes,
                  image: Image.Image, thumb: np.ndarray) -> dict:
@@ -880,6 +990,7 @@ class Session:
                 if (frames_dir / name).exists():
                     shutil.copyfile(frames_dir / name, scratch_root / "frames" / name)
             scratch = Session(key=f"{self.key}.compact", root=scratch_root)
+            _owed.pop(scratch.key, None)
             for frame in frames:
                 path = frames_dir / frame["file"]
                 if path.exists():
@@ -1164,8 +1275,30 @@ def _clean_cues(cues: list[dict], source: str) -> list[dict]:
     return out
 
 
+def find_session(meta: dict, root: Path | None = None) -> Session | None:
+    """This lecture's session, however you came to it. A YouTube video opened on
+    its own and later from a playlist is the same video: it had two sessions and
+    got two notes. An exact match comes first, so lectures that already have two
+    keep both; otherwise the fullest one for the same video is it."""
+    root = root or SESSIONS_ROOT
+    exact = load_session(session_key(meta), root)
+    video = str(meta.get("lecture_id") or "")
+    if exact is not None or meta.get("platform") != "youtube" or not video or not root.exists():
+        return exact
+    same = [Session(key=f.name, root=f) for f in root.glob(f"youtube-*-{re.sub(r'[^A-Za-z0-9_.-]+', '_', video)}") if f.is_dir()]
+    same = [s for s in same if str(s.meta.get("lecture_id")) == video]
+    return max(same, key=lambda s: (covered_seconds(s.watched), len(s.frames)), default=None)
+
+
 def open_session(meta: dict, root: Path | None = None) -> Session:
     root = root or SESSIONS_ROOT
+    known = find_session(meta, root)
+    if known is not None and known.key != session_key(meta):
+        # Kept where its note is; the playlist you opened it from lists it too.
+        here = {"course_id": meta.get("course_id"), "index": meta.get("lecture_index")}
+        also = [a for a in known.meta.get("also_in", []) if a["course_id"] != here["course_id"]]
+        known.update_meta({"duration_sec": meta.get("duration_sec"), "also_in": [*also, here] if here["course_id"] else also})
+        return known
     key = session_key(meta)
     folder = root / key
     folder.mkdir(parents=True, exist_ok=True)
@@ -1198,7 +1331,9 @@ def course_sessions(course_id: str, root: Path | None = None) -> list[Session]:
         if not folder.is_dir():
             continue
         session = Session(key=folder.name, root=folder)
-        if str(session.meta.get("course_id")) == str(course_id):
+        meta = session.meta
+        if (str(meta.get("course_id")) == str(course_id)
+                or any(str(a.get("course_id")) == str(course_id) for a in meta.get("also_in", []))):
             found.append(session)
     return found
 

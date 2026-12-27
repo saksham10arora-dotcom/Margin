@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Margin",
-  "version": "2.12.2",
+  "version": "3.0.0",
   "description": "Watch a lecture anywhere. Margin captures the slides and speech, then writes visual notes and a runnable notebook into your vault.",
   "permissions": [
     "storage",
@@ -77,5 +77,8 @@
   "options_ui": {
     "page": "settings.html",
     "open_in_tab": true
+  },
+  "omnibox": {
+    "keyword": "mg"
   }
 }

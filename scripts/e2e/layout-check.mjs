@@ -16,14 +16,14 @@ const [url, outDir] = process.argv.slice(2);
 mkdirSync(outDir, { recursive: true });
 
 const base = path.join(os.homedir(), '.cache/puppeteer/chrome');
-const v131 = readdirSync(base).find((d) => d.startsWith('mac_arm-131'));
+const v131 = readdirSync(base).filter((d) => d.startsWith('mac_arm-')).sort((a, b) => b.localeCompare(a, 'en', { numeric: true }))[0];
 const exe = path.join(base, v131, 'chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing');
 const profile = path.join(os.tmpdir(), `margin-layout-${Date.now()}`);
 
 const browser = await puppeteer.launch({
-  executablePath: exe, headless: 'new', protocolTimeout: 60000,
-  args: [`--disable-extensions-except=${ROOT}/extension`, `--load-extension=${ROOT}/extension`,
-    '--window-size=1470,900', `--user-data-dir=${profile}`, '--autoplay-policy=no-user-gesture-required'],
+  pipe: true, enableExtensions: [`${ROOT}/extension`],
+    executablePath: exe, headless: 'new', protocolTimeout: 60000,
+  args: ['--window-size=1470,900', `--user-data-dir=${profile}`, '--autoplay-policy=no-user-gesture-required'],
   defaultViewport: { width: 1470, height: 800 },
 });
 const results = {};

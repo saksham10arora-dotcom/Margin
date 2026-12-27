@@ -116,6 +116,8 @@ class MarginApp {
       onView: (view) => this.onView(view),
       onBackfill: () => this.backfill(),
       onAsk: (q) => this.ask(q),
+      onHelp: (kind) => this.helpNow(kind),
+      onGraded: (card, knew) => this.graded(card, knew),
       onMakeCrux: () => this.makeCrux(),
       onMuteTab: () => this.toggleTabMute(),
       onMakeCards: () => this.makeCards(),
@@ -203,8 +205,11 @@ class MarginApp {
       this.enterPage(key);
       return;
     }
+    this.panel.setWatching(Boolean(this.video));
+    this.panel.setAskable(Boolean(this.session));
     if (this.video && this.session) this.track();
     if (this.capturing) this.watchBlind();
+    this.keepCompany();
   }
 
   async switchTo(video, key) {
@@ -491,7 +496,10 @@ class MarginApp {
   onFrameSaved(session, res, t, dataUrl) {
     if (!res.ok || session !== this.session) return;
     this.noteStale(res);
-    const { id, kept } = res.data;
+    const { id, kept, dropped = [] } = res.data;
+    // In a rush of captures (a terminal, an editor) Margin lets go of screens
+    // that can be read whole on the ones around them.
+    for (const gone of dropped) { this.frames.delete(gone); this.panel.removeCard(gone); }
     // Folded into a slide already shown and not its better picture (the hand
     // was in the way): the card keeps the picture Margin kept.
     const img = kept === false && this.frames.has(id) ? undefined : dataUrl;
@@ -678,6 +686,41 @@ class MarginApp {
   }
 
   /**
+   * Say where the video is, for an assistant watching along (sidecar/companion.py),
+   * and do what it asked for: pause, play, go back. Every second while there is
+   * one, now and then otherwise.
+   */
+  async keepCompany() {
+    const v = this.video;
+    if (!v || !this.session || !(this.capturing || this.armed()) || this.beating || Date.now() < (this.nextBeat || 0)) return;
+    this.beating = true;
+    this.nextBeat = Date.now() + 15000; // an older sidecar has no such thing: do not keep asking it
+    const res = await this.api('POST', '/live', {
+      key: this.session, at: v.currentTime, playing: !v.paused && !v.ended, rate: v.playbackRate || 1, duration: this.duration() || null,
+    }).catch(() => null);
+    this.beating = false;
+    if (!res?.ok || v !== this.video) return;
+    this.nextBeat = Date.now() + (res.data.again || 5) * 1000 - 200;
+    for (const { do: act, to, at, say } of res.data.todo) {
+      if (act === 'pause' && Number.isFinite(at)) { this.pauseAt(v, at, say); continue; }
+      if (act === 'pause') v.pause();
+      else if (act === 'play') v.play?.().catch(() => this.panel.toast('Chrome wants you to press play yourself once.'));
+      else if (act === 'seek' && Number.isFinite(to)) v.currentTime = to;
+      if (say) this.panel.toast(say, 8000);
+    }
+  }
+
+  /** Stop where a sentence ends, unless you paused, jumped or left before that. */
+  pauseAt(v, at, say) {
+    clearTimeout(this.pausing);
+    this.pausing = setTimeout(() => {
+      if (v !== this.video || v.paused || Math.abs(v.currentTime - at) > 2) return;
+      v.pause();
+      if (say) this.panel.toast(say, 8000);
+    }, Math.max(0, ((at - v.currentTime) / (v.playbackRate || 1)) * 1000));
+  }
+
+  /**
    * Every couple of seconds, tell Margin's background worker what this tab is
    * watching: closing a tab often gives the page no chance to speak, but the
    * worker hears every tab close and finishes for it (see handOff).
@@ -775,7 +818,7 @@ class MarginApp {
         this.composed = true;
         await this.loadNote();
         const r = this.status.result || {};
-        const bits = [r.slides_embedded?.length ? `${r.slides_embedded.length} slides` : null,
+        const bits = [r.slides_embedded?.length ? `${r.slides_embedded.length} slide${r.slides_embedded.length === 1 ? '' : 's'}` : null,
           r.figures?.length ? `${r.figures.length} plots` : null].filter(Boolean).join(', ');
         this.panel.toast(`Notes saved to your vault${bits ? ` with ${bits}` : ''}.`);
         // Capture carries on: whatever plays from here is added next time.
@@ -823,7 +866,6 @@ class MarginApp {
   // --- study: the cheatsheet (once the crux), asking the lecture, the quiz ------------------------------------
 
   async loadCrux() {
-    this.panel.setAskable(Boolean(this.session));
     if (!this.session || !this.composed) {
       this.panel.showCrux({ state: 'later' });
       return;
@@ -854,9 +896,27 @@ class MarginApp {
     if (!this.session) return;
     const id = `q${Date.now()}`;
     this.panel.showAnswer(id, question, null);
-    const res = await this.api('POST', `/session/${this.session}/ask`, { question });
+    const at = this.video && this.video.currentTime > 0 ? this.video.currentTime : null;
+    const res = await this.api('POST', `/session/${this.session}/ask`, { question, at });
     if (res.ok) this.panel.showAnswer(id, question, res.data.answer);
     else this.panel.showAnswer(id, question, res.data?.detail || 'Margin could not answer that: is the sidecar running?', { error: true });
+  }
+
+  /** "Explain this" and "What did I miss?": about the moment on the screen. */
+  async helpNow(kind) {
+    if (!this.session || !this.video) return;
+    const at = this.video.currentTime;
+    const question = kind === 'explain' ? `Explain this, at ${formatTs(at)}` : `What did I miss before ${formatTs(at)}?`;
+    const id = `q${Date.now()}`;
+    this.panel.showAnswer(id, question, null);
+    const res = await this.api('POST', `/session/${this.session}/ask`, { help: kind, at });
+    if (res.ok) this.panel.showAnswer(id, question, res.data.answer);
+    else this.panel.showAnswer(id, question, res.data?.detail || 'Margin could not answer that: is the sidecar running?', { error: true });
+  }
+
+  /** What you knew in the quiz counts in the notebook too. */
+  graded(card, knew) {
+    if (card.id) this.api('POST', '/shelf/answer', { card: card.id, key: card.key, grade: knew ? 3 : 1 });
   }
 
   async loadCards() {
@@ -867,7 +927,11 @@ class MarginApp {
     if (this.panel.quiz && this.cardsFor === this.session) return; // keep the round you are in
     const res = await this.api('GET', `/session/${this.session}/cards`);
     if (!res.ok) {
-      this.panel.showQuiz({ state: 'none' });
+      // No flashcards were made: the note has questions of its own, so there is a quiz at once.
+      const own = await this.api('POST', '/shelf/cards', { keys: [this.session], limit: 30 });
+      if (!own.ok || !own.data.cards.length) { this.panel.showQuiz({ state: 'none' }); return; }
+      this.cardsFor = this.session;
+      this.panel.showQuiz({ state: 'ready', cards: own.data.cards, own: true });
       return;
     }
     this.flashcards = res.data;
@@ -1142,6 +1206,8 @@ class MarginApp {
       this.compose({ full: true }); // the menu's "Rewrite the notes": the whole note again
     } else if (act === 'model') {
       this.openModels();
+    } else if (act === 'library') {
+      this.bridge.send({ type: 'open-library' });
     } else if (act === 'settings') {
       this.bridge.send({ type: 'open-settings' });
     }

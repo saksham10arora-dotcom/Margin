@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import glob
 import json
+import logging
 import os
 import re
 import shutil
@@ -50,6 +51,7 @@ SUBSCRIPTIONS: list[dict] = [
      "models": ["default"], "install": "npm install -g @qwen-code/qwen-code", "login": "Run `qwen` once and sign in"},
 ]
 IDS = {s["id"] for s in SUBSCRIPTIONS}
+logger = logging.getLogger("margin.subscriptions")
 # SuperGrok has no official command-line tool to sign in with yet: Grok is
 # reachable with an xAI API key instead (it is in the provider list).
 NOT_YET = {"grok": "SuperGrok has no official command-line tool yet; use an xAI API key for Grok"}
@@ -201,6 +203,16 @@ def _invoke(sub_id: str, exe: str, prompt: str, files: list, model: str | None, 
         _fail("Cursor Agent", r.stderr + r.stdout)
     if sub_id == "antigravity":
         full = prompt + (f"\n\nThe slide images are files in this folder, in this order:\n{listing}" if files else "")
+        if model:
+            # Google renames these models (3.1 Pro went, 4 Hydrogen came), and a
+            # name it no longer knows fails every time: then its own default answers.
+            try:
+                here = models(sub_id)
+            except (OSError, subprocess.SubprocessError):
+                here = []
+            if here and model not in here:
+                logger.warning("Antigravity no longer has %s; using its default model", model)
+                model = None
         r = call([exe, "-p", full, "--output-format", "text", "--print-timeout", f"{TIMEOUT_SEC // 60}m",
                   "--sandbox", "--add-dir", str(tmp), *(["--model", model] if model else [])])
         if r.returncode == 0 and r.stdout.strip():

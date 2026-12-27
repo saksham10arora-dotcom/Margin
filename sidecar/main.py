@@ -17,6 +17,7 @@ The browser captures, this process thinks and writes. Routes:
   POST /session/{key}/ask              a question, answered from the lecture with its moments
   GET  /session/{key}/cards            flashcards to quiz in the panel (POST: make them)
   GET  /course/{course_id}             every captured lecture in a course
+  /shelf, /exams                       everything you watched: search, ask, memory, exams (shelf_api.py)
   GET  /transcript?video_id=           YouTube captions (public API)
   POST /export/flashcards              Anki TSV from any note in the vault
   GET  /documents, /documents/search, /documents/content
@@ -37,20 +38,21 @@ import subprocess
 import tempfile
 from contextlib import asynccontextmanager
 from pathlib import Path
+from typing import Literal
 
 import nbformat
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import Response
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
-from sidecar import asr, catalog, chain, keys, library, llm, pipeline, providers, sessions, study
+from sidecar import asr, catalog, chain, companion, keys, library, llm, pipeline, providers, sessions, shelf_api, study
 from sidecar import compose as C
 from sidecar import notebook as NB
 from sidecar.anki_export import build_flashcard_prompt, cards_to_tsv, parse_flashcards
-from sidecar.config import VAULT_PATH
-from sidecar.sessions import course_sessions, load_session, open_session, session_key, unpack_moving
+from sidecar.config import VAULT_PATH, get_vault_path
+from sidecar.sessions import course_sessions, find_session, load_session, open_session, unpack_moving
 from sidecar.transcript_fetcher import fetch_transcript
 from sidecar.vault_writer import list_documents, parse_frontmatter, search_documents
 
@@ -107,7 +109,7 @@ async def lifespan(_app):
     pipeline.start_upgrader(get_vault_path())
     yield
 
-VERSION = "2.12.2"  # 2.6: course repo code; 2.7: any provider (engines.toml); 2.8: model menu (/providers); 2.8.1: presenter area; 2.8.2: installer keeps your notes folder; 2.8.3: Apache-2.0; 2.8.4: second look before dropping a slide; 2.9: crux, ask, quiz; 2.9.1: re-install restarts it; 2.9.2: slides fade in once; 2.9.3: launcher kept across updates; 2.9.4: launcher checks the port, not /health; 2.10: DeepLearning.AI; 2.10.1: handwritten lectures fold, a title change is a new slide, late sound is waited for; 2.10.2: a teacher in front of the slide; 2.10.3: a long lecture keeps what you watched; 2.10.4: closing the tab updates the note; 2.10.5: updates add to the note; 2.10.6: the audit (long lectures, deletions, stuck models, Antigravity, self-update); 2.10.7: adding to a topic never loses a slide; 2.10.8: a new topic refreshes the crux; 2.11: your own notes (Mine tab, voice, pictures, pages you read); 2.11.1: filmed notebooks fold; 2.11.2: a voice note shows its length; 2.11.3: says when it cannot hear (player muted) or see (hidden tab); 2.12: the cheatsheet replaces the crux; 2.12.1: a mute tab button on every lecture; 2.12.2: YouTube lectures captured on their own, DeepLearning.AI specializations
+VERSION = "3.0.0"
 
 app = FastAPI(title="Margin", version=VERSION, lifespan=lifespan)
 app.add_middleware(
@@ -116,11 +118,9 @@ app.add_middleware(
     allow_methods=["GET", "POST", "PUT", "DELETE"],
     allow_headers=["*"],
 )
+app.include_router(shelf_api.router)
+app.include_router(companion.router)
 app.mount("/vault-files", StaticFiles(directory=VAULT_PATH), name="vault-files")
-
-
-def get_vault_path() -> Path:
-    return VAULT_PATH
 
 
 def _session_or_404(key: str):
@@ -192,7 +192,7 @@ def lookup_session(meta: LectureMeta):
     its slides and notes. This answers "have I captured this?" without the
     side effect of opening a session for every video you ever play.
     """
-    session = load_session(session_key(meta.model_dump()))
+    session = find_session(meta.model_dump())
     return {"exists": session is not None, "summary": session.summary() if session else None}
 
 
@@ -522,19 +522,26 @@ def make_crux(key: str, vault_path: Path = Depends(get_vault_path)):
 
 
 class Question(BaseModel):
-    question: str
+    question: str = ""
+    at: float | None = Field(None, ge=0)            # where the video is, when asked while watching
+    help: Literal["explain", "missed"] | None = None  # the two buttons: no question to type
 
 
 @app.post("/session/{key}/ask")
 def ask_lecture(key: str, q: Question, vault_path: Path = Depends(get_vault_path)):
     session = _session_or_404(key)
     question = q.question.strip()
-    if not 2 <= len(question) <= 600:
+    if q.help and q.at is None:
+        raise HTTPException(status_code=422, detail="Margin needs to know where the video is")
+    if not q.help and not 2 <= len(question) <= 600:
         raise HTTPException(status_code=422, detail="Ask a question of up to 600 characters")
     path = library.lecture_note_path(vault_path, session.meta)
     note = path.read_text() if path.exists() else None
     try:
-        answer, engine = study.ask(session, note, question)
+        if q.help:
+            answer, engine = study.help_now(session, q.help, q.at)
+        else:
+            answer, engine = study.ask(session, note, question, q.at, vault_path)
     except ValueError as e:
         raise HTTPException(status_code=409, detail=str(e))
     except llm.EngineError as e:
@@ -602,6 +609,10 @@ def get_course(course_id: str, vault_path: Path = Depends(get_vault_path)):
     for session in course_sessions(course_id):
         meta = session.meta
         note = library.lecture_note_path(vault_path, meta)
+        # Opened on its own first and from this playlist later: its place in the playlist.
+        here = next((a for a in meta.get("also_in", []) if str(a.get("course_id")) == course_id), None)
+        if here:
+            meta = {**meta, "lecture_index": here.get("index"), "section_title": None, "section_index": None}
         lectures.append({
             "key": session.key,
             "lecture_id": meta.get("lecture_id"),

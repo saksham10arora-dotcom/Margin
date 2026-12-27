@@ -1,0 +1,91 @@
+#!/usr/bin/env python3
+"""The lecture being watched with Margin, for whoever is watching along.
+
+  margin now                 what is on the screen and what was just said
+  margin ask "why modulo?"   Margin's own answer about this moment (nothing = explain it)
+  margin pause | play
+  margin back 30             thirty seconds back
+  margin goto 12:30          or words: margin goto "banker's algorithm"
+  margin note "ask sir"      keep a note, stamped with the moment
+  margin check 10            pause about every 10 minutes for a question (margin check off)
+  margin wait                wait until it pauses, then say what was taught
+  margin question            a question about what was taught so far, with its answer
+  margin answered ID knew    or shaky, or forgot: Margin asks it again when it would fade
+  margin answered "the question you asked" forgot
+  margin find "words"        in every lecture ever watched
+"""
+import json
+import os
+import sys
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+
+BASE = os.environ.get("MARGIN_URL", "http://127.0.0.1:8766")
+NOW_FILE = os.path.expanduser("~/.margin/live/now.md")
+GRADES = {"forgot": 1, "shaky": 2, "knew": 3}
+
+
+def call(method, path, body=None):
+    req = urllib.request.Request(BASE + path, method=method, data=None if body is None else json.dumps(body).encode(),
+                                 headers={"X-Margin": "1", "Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=100) as res:
+            raw = res.read().decode()
+    except urllib.error.HTTPError as e:
+        try:
+            detail = json.loads(e.read().decode()).get("detail")
+        except ValueError:
+            detail = None
+        sys.exit(detail if isinstance(detail, str) else f"Margin answered with an error ({e.code}).")
+    except OSError as e:
+        if isinstance(getattr(e, "reason", e), PermissionError):
+            sys.exit("This sandbox does not allow the network, and Margin's helper is on localhost. Ask to run this command outside the sandbox.")
+        sys.exit("Margin's helper is not running on this Mac.")
+    return json.loads(raw) if raw[:1] in "{[" else raw
+
+
+def main(args):
+    what, rest = (args[0] if args else "help"), " ".join(args[1:]).strip()
+    if what == "now":
+        try:
+            print(call("GET", "/live?text=true"), end="")
+        except SystemExit:  # a sandbox without the network can still read what Margin keeps on disk
+            if not (os.path.exists(NOW_FILE) and time.time() - os.path.getmtime(NOW_FILE) < 60):
+                raise
+            with open(NOW_FILE) as f:
+                print(f.read(), end="")
+    elif what == "ask":
+        print(call("POST", "/live/ask", {"question": rest})["answer"])
+    elif what in ("pause", "play", "back", "goto", "note", "check"):
+        print(call("POST", "/live/do", {"do": what, "to": rest})["said"])
+    elif what == "wait":
+        end = time.time() + float(rest or 1500)
+        while time.time() < end:
+            seen = call("GET", "/live")
+            if not seen["watching"] or not seen["playing"]:
+                break
+            time.sleep(2)
+        print(call("GET", "/live?text=true"), end="")
+    elif what == "question":
+        q = call("GET", "/live/question")["question"]
+        print(f"id: {q['id']}\nquestion: {q['front']}\nanswer: {q['back']}" if q
+              else "No question from the note yet. Make one from `margin now`.")
+    elif what == "answered" and len(args) >= 3 and args[-1] in GRADES:
+        which = " ".join(args[1:-1])
+        whole = len(args) == 3 and len(which) in (12, 13) and which.isalnum()
+        print(call("POST", "/live/answered", {("id" if whole else "question"): which, "knew": GRADES[args[-1]]})["said"])
+    elif what == "find" and rest:
+        for group in call("GET", "/shelf/search?q=" + urllib.parse.quote(rest))["results"][:6]:
+            print(group["lecture"]["title"])
+            for m in group["moments"]:
+                print(f"  {m['at'] or ''} {m['quote']}\n  {m['url'] or ''}")
+    else:
+        print(__doc__.strip())
+        return 0 if what in ("help", "-h", "--help") else 2
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

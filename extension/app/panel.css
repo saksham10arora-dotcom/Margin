@@ -744,9 +744,28 @@ details.callout .callout-body { padding: 0 12px 10px 27px; color: var(--ink-2); 
 .crux-intro .primary, .quiz-intro .primary, .quiz-done .primary { flex: none; height: 36px; margin-top: 6px; }
 
 /* ask the lecture */
-.ask { margin-top: 22px; padding-top: 16px; border-top: 1px solid var(--line-soft); }
-.ask[hidden] { display: none; }
-.ask-label { display: block; margin-bottom: 8px; font-size: 12.5px; font-weight: 600; color: var(--ink-2); }
+/* asking, at the bottom of what you watch or read */
+.help { padding: 10px 12px 0; border-top: 1px solid var(--line-soft); background: var(--bg); }
+.help[hidden] { display: none; }
+.help + .foot { border-top: 0; }
+.answers { max-height: min(46vh, 420px); overflow-y: auto; overscroll-behavior: contain; margin: 0 -12px 10px; padding: 0 16px 4px; border-bottom: 1px solid var(--line-soft); scrollbar-width: thin; scrollbar-color: var(--line) transparent; }
+.answers[hidden] { display: none; }
+.help-now { display: flex; gap: 8px; align-items: center; margin-bottom: 8px; }
+.help-now button {
+  height: 28px; padding: 0 11px; border: 0; border-radius: var(--r-sm); background: var(--surface-2); color: var(--ink);
+  font: 560 12.5px var(--sans); cursor: pointer;
+}
+.help-now button:hover { background: var(--line); }
+.help-now button[hidden] { display: none; }
+.help-now:not(:has(button:not([hidden]))) { display: none; }
+.help-now .help-hide { margin-left: auto; background: none; color: var(--ink-3); padding: 0 4px; font-weight: 450; }
+.help-now .help-hide:hover { background: none; color: var(--ink); }
+.library-btn {
+  display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 9px; border: 0; border-radius: var(--r-sm);
+  background: transparent; color: var(--ink-2); font: 560 12.5px var(--sans); cursor: pointer;
+}
+.library-btn:hover { background: var(--surface-2); color: var(--ink); }
+.library-btn svg { width: 15px; height: 15px; }
 .ask-row {
   display: flex; align-items: center; gap: 6px; padding: 4px 4px 4px 12px;
   border-radius: var(--r-md); background: var(--surface); box-shadow: inset 0 0 0 1px var(--line);

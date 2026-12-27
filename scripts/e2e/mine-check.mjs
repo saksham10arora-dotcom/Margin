@@ -86,10 +86,11 @@ const get = async (p) => { try { const r = await fetch(SIDECAR + p); return r.ok
 for (let i = 0; i < 60 && !(await get('/health')); i++) await sleep(500);
 
 const base = path.join(os.homedir(), '.cache/puppeteer/chrome');
-const exe = path.join(base, readdirSync(base).find((d) => d.startsWith('mac_arm-131')),
+const exe = path.join(base, readdirSync(base).filter((d) => d.startsWith('mac_arm-')).sort((a, b) => b.localeCompare(a, 'en', { numeric: true }))[0],
   'chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing');
-const browser = await puppeteer.launch({ executablePath: exe, headless: 'new',
-  args: [`--disable-extensions-except=${ext}`, `--load-extension=${ext}`, `--user-data-dir=${path.join(work, 'profile')}`,
+const browser = await puppeteer.launch({ pipe: true, enableExtensions: [ext],
+    executablePath: exe, headless: 'new',
+  args: [`--user-data-dir=${path.join(work, 'profile')}`,
     '--autoplay-policy=no-user-gesture-required', '--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream',
   ],
   defaultViewport: { width: 1440, height: 900 } });

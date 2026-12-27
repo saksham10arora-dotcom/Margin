@@ -9,11 +9,12 @@ quizzed in the panel before they ever need Anki.
 from __future__ import annotations
 
 import re
+from pathlib import Path
 
 from sidecar import compose as C
-from sidecar import llm
+from sidecar import asking, llm, shelf
 from sidecar.anki_export import build_flashcard_prompt, cards_to_tsv, parse_flashcards, strip_note_chrome
-from sidecar.sessions import Session
+from sidecar.sessions import Session, format_ts
 
 CRUX_TITLE = "Cheatsheet"
 # Our callout, and the blank line after it, so a new cheatsheet replaces an old
@@ -76,24 +77,84 @@ ASK_RULES = """You are Margin, answering a student's question about one lecture 
 - Say where the lecture explains it with the time, written exactly like [04:12], so they can jump back.
 - If the lecture does not cover it, say so in one sentence first. Then you may add at most two
   sentences of general help, starting with "Not from the lecture:".
-- No preamble ("Great question"), no heading, no em dashes."""
+- No preamble ("Great question"), no heading, no em dashes.
+- {language}"""
+
+# The two things you want while it is playing, one click each.
+EXPLAIN = """You are Margin, sitting next to a student who is watching the lecture "{title}" and has just pressed
+"Explain this" at [{now}]. Below is what was being said and, if there is one, the slide on the screen.
+- Explain the idea being taught at that moment, not the whole lecture: 60 to 140 words, plainer than the lecturer said it.
+- Start with the idea itself. Then what makes it click: a small concrete example, or numbers worked through.
+- If it rests on something said earlier or that a student may lack, give that in one sentence.
+- If the lecturer slipped or the slide is wrong, say so.
+- Formulas in KaTeX, code in fences. No preamble, no heading, no em dashes. Never describe the slide or say "the lecturer is".
+- {language}"""
+
+MISSED = """You are Margin. A student watching the lecture "{title}" looked away and pressed "What did I miss?" at [{now}].
+Below is what was said from [{since}] until then.
+- Catch them up in 3 to 6 short bullets, in order, each starting with its time exactly like [04:12]: what was taught, with the actual
+  definition, formula, command or number, never "the lecturer discussed X".
+- Then one line, "Now:", saying what is being explained at this moment, so they can follow on.
+- Leave out jokes, greetings and housekeeping, but keep anything said about the exam or an assignment.
+- Formulas in KaTeX. No preamble, no heading, no em dashes.
+- {language}"""
+
+EXPLAIN_BACK = 150      # seconds of speech before the moment
+MISSED_BACK = 300
 
 
-def ask(session: Session, note: str | None, question: str) -> tuple[str, str]:
+def _spoken(session: Session, start: float, end: float) -> str:
+    return session.transcript_text(cues=[c for c in session.cues if start <= c["start"] <= end])
+
+
+def _on_screen(session: Session, at: float) -> list[llm.Picture]:
+    """The slide that was up at a moment, if one was kept from around then."""
+    near = max((f for f in session.frames if f["t"] <= at + 3), key=lambda f: f["t"], default=None)
+    path = session.root / "frames" / near["file"] if near else None
+    if not path or at - max(near["t"], near.get("t_last", near["t"])) > 120 or not path.exists():
+        return []
+    return [llm.Picture(f"the slide at {format_ts(near['t'])}", path.read_bytes(), "image/jpeg")]
+
+
+def help_now(session: Session, kind: str, at: float) -> tuple[str, str]:
+    """"Explain this" and "What did I miss?", at the moment being watched."""
+    title = session.meta.get("lecture_title") or "this lecture"
+    back = EXPLAIN_BACK if kind == "explain" else MISSED_BACK
+    said = _spoken(session, at - back, at + 8)
+    pictures = _on_screen(session, at)
+    if not said and not pictures:
+        raise ValueError("Margin has not heard or seen anything around here yet. Let it play for a moment.")
+    # The lecture may be in Hindi while the notes are in English, so the answer is too.
+    rules = (EXPLAIN if kind == "explain" else MISSED).format(
+        title=title, now=format_ts(at), since=format_ts(max(0, at - back)), language="Answer in English, whatever language the lecture is in.")
+    raw, engine = llm.quick(f"{rules}\n\n<<<SAID\n{said or '(nothing was heard)'}\nSAID>>>", pictures, max_tokens=1500, temperature=0.2)
+    return _finished(raw, session), engine
+
+
+def _finished(raw: str, session: Session) -> str:
+    return C.link_timestamps(C.tidy_typography(C.remove_em_dashes(C._strip_fence(raw))).strip(), session.meta)
+
+
+def ask(session: Session, note: str | None, question: str, at: float | None = None, vault: Path | None = None) -> tuple[str, str]:
     """An answer from the lecture, with its moments linked. Returns (answer, engine)."""
     meta = session.meta
     transcript = session.transcript_text()
+    if len(transcript) > MAX_ASK_TRANSCRIPT and vault:
+        # A three-hour lecture does not fit. Its opening, and the places that are
+        # about the question: the middle used to be cut out, answers and all.
+        places = sorted({round(h["t"]) for h in shelf.search(vault, question, [session.key], limit=16) if h["t"] is not None})
+        transcript = "\n[...]\n".join([transcript[:MAX_ASK_TRANSCRIPT // 6], *(_spoken(session, t - 45, t + 150) for t in places)])
     if len(transcript) > MAX_ASK_TRANSCRIPT:
         half = MAX_ASK_TRANSCRIPT // 2
         transcript = transcript[:half] + "\n[... middle trimmed ...]\n" + transcript[-half:]
     if not transcript and not note:
         raise ValueError("Nothing to answer from yet: no transcript and no note for this lecture.")
-    prompt = (ASK_RULES.format(title=meta.get("lecture_title") or "this lecture")
-              + f"\n\nQuestion: {question.strip()}\n\n<<<TRANSCRIPT\n{transcript or '(none)'}\nTRANSCRIPT>>>\n"
+    now = f"\nThe student is at [{format_ts(at)}] now: \"this\" and \"he\" mean what is said and shown there.\n<<<NOW\n{_spoken(session, at - 90, at + 8)}\nNOW>>>\n" if at is not None else ""
+    prompt = (ASK_RULES.format(title=meta.get("lecture_title") or "this lecture", language=asking.language(question))
+              + f"\n\nQuestion: {question.strip()}\n{now}\n<<<TRANSCRIPT\n{transcript or '(none)'}\nTRANSCRIPT>>>\n"
               + (f"\n<<<NOTE\n{strip_note_chrome(note)}\nNOTE>>>\n" if note else ""))
-    raw, engine = llm.generate(prompt, max_tokens=1500, temperature=0.2)
-    answer = C.tidy_typography(C.remove_em_dashes(C._strip_fence(raw))).strip()
-    return C.link_timestamps(answer, meta), engine
+    raw, engine = llm.quick(prompt, _on_screen(session, at) if at is not None else None, max_tokens=1500, temperature=0.2)
+    return _finished(raw, session), engine
 
 
 # --- flashcards -----------------------------------------------------------------------------

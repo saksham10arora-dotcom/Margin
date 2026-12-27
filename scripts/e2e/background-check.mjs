@@ -85,10 +85,11 @@ for (let i = 0; i < 60 && !(await get('/health')); i++) await sleep(500);
 const log = (...a) => console.log(`[bg ${new Date().toISOString().slice(11, 19)}]`, ...a);
 
 const base = path.join(os.homedir(), '.cache/puppeteer/chrome');
-const exe = path.join(base, readdirSync(base).find((d) => d.startsWith('mac_arm-131')),
+const exe = path.join(base, readdirSync(base).filter((d) => d.startsWith('mac_arm-')).sort((a, b) => b.localeCompare(a, 'en', { numeric: true }))[0],
   'chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing');
-const browser = await puppeteer.launch({ executablePath: exe, headless: false,
-  args: [`--disable-extensions-except=${ext}`, `--load-extension=${ext}`, `--user-data-dir=${path.join(work, 'profile')}`,
+const browser = await puppeteer.launch({ pipe: true, enableExtensions: [ext],
+    executablePath: exe, headless: false,
+  args: [`--user-data-dir=${path.join(work, 'profile')}`,
     '--autoplay-policy=no-user-gesture-required', '--window-size=1500,950'], defaultViewport: null });
 
 const rows = [];

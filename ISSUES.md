@@ -1,8 +1,12 @@
-# Known limits (v2)
+# Known limits
 
 Written down so they are not rediscovered the hard way.
 
 ## Not yet verified on a real machine
+- **A ChatGPT dot on a call takes about 15 seconds to answer** (12 to 19 in our recording): it says
+  "checking", runs the command on your Mac, then speaks. Margin's own part of that is well under a second.
+- **The extension reloading itself mid-lecture** is no longer covered by `resilience.mjs` and
+  `self-update-check.mjs`: Chrome driven over a pipe does not bring a reloaded extension back.
 - **Coursera** has never been run on a real course.
 - **Screen-capture fallback** (for DRM video) is implemented and reached in
   tests, but no DRM lecture has been run through it end to end.

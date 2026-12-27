@@ -64,6 +64,16 @@ the note (with the lecture's own diagram next to one it drew), its crux, flashca
 - **Quiz yourself.** The note becomes flashcards you flip in the panel: say whether
   you knew it, and the ones you missed come back until you know them all. Export
   them to [Anki](https://apps.ankiweb.net) in one click when you want spaced repetition.
+- **Help while it plays.** "Explain this" and "What did I miss?" answer in a few seconds from
+  the slide on the screen and what was just said.
+- **A library of everything you watched.** Ask all your lectures one question and get an answer
+  that points at the moments it came from. Topics you have not seen in a while fade on the page,
+  and the note's own questions come back when you are about to forget them.
+- **Your exam, from its past papers.** Give it the papers and it answers each question from your
+  lectures, says which topics come up most, tells you what your lectures never covered, and marks
+  your practice answers.
+- **Company.** An assistant that talks (a ChatGPT dot on a call, Claude, Codex) can watch along:
+  see [Watch with an assistant](#watch-with-an-assistant).
 - **A course, not a pile of files:** numbered notes linked previous and next, a
   course index, and YouTube playlists treated as courses.
 - **Any model you have.** A free Gemini key, a subscription you already pay for
@@ -154,13 +164,29 @@ dropdown marks them "text only".
 - **Closed it with ×?** It stays closed on that lecture and opens again on the next;
   the toolbar button or `Alt+Shift+M` brings it back.
 
+## Watch with an assistant
+
+A voice assistant cannot see your lecture. Through Margin it can: what was said in the last
+minutes, the slide on the screen, what you forgot last time. It can also pause, go back to where
+something was explained, keep a note for you and quiz you every ten minutes.
+
+`./scripts/setup.sh` puts one command at `~/.margin/margin` (`~/.margin/margin help` lists what it
+does), and [skills/margin-lecture](skills/margin-lecture/SKILL.md) tells an assistant how to be good
+company. For a ChatGPT dot: connect this Mac under its profile, Computers, then tell it once:
+
+> When I watch a lecture, follow `<this folder>/skills/margin-lecture/SKILL.md` on my Mac.
+
+Wear earphones on a call, or the assistant hears the lecturer as you.
+
 ## Privacy
 
 - Captures stay on your Mac (`~/.margin/sessions`). Audio is transcribed on your Mac.
 - The only things that leave it are requests to the model you picked: the note
   (transcript and chosen slides), and, when you ask for them, a question or
   flashcards (with the transcript or note). Nothing at all with a local model.
-- The sidecar only answers Margin's own extension; a website cannot read your
+- An assistant you connect to your Mac reads what is being watched only when it asks, and that goes
+  to whoever runs that assistant.
+- The sidecar only answers Margin's own extension and command; a website cannot read your
   notes from it, and only Margin's pages can change its settings.
 - API keys travel in request headers, never URLs, so they never reach a log.
 
@@ -211,6 +237,7 @@ npm install && npm test                          # extension tests
 venv/bin/python -m pytest sidecar/tests -q       # sidecar tests
 node scripts/e2e/run.mjs <lecture> <out>         # a whole lecture in a real browser
 node scripts/e2e/resilience.mjs <lecture>        # extension reload and sidecar outage mid-lecture
+node scripts/e2e/companion-check.mjs <lecture>   # an assistant driving a playing lecture
 node scripts/e2e/model-menu.mjs <lecture> <out>  # model order, dropdowns, settings page
 ./scripts/package-release.sh                     # the download zip
 ```
@@ -223,8 +250,8 @@ node scripts/e2e/run.mjs /tmp/rag /tmp/rag-out --record   # screenshots, plus re
 node scripts/e2e/model-menu.mjs /tmp/rag /tmp/rag-menu
 ```
 
-The end-to-end tests drive the real extension in Chrome for Testing 131
-(`npx @puppeteer/browsers install chrome@131`) against a generated lecture
+The end-to-end tests drive the real extension in Chrome for Testing
+(`npx @puppeteer/browsers install chrome@stable`) against a generated lecture
 (`scripts/e2e/make_lecture.py`: slides that build up, narration, captions or none).
 
 ## License

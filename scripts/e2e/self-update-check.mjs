@@ -17,10 +17,11 @@ const work = mkdtempSync(path.join(os.tmpdir(), 'margin-update-'));
 const ext = path.join(work, 'extension');
 cpSync(path.join(ROOT, 'extension'), ext, { recursive: true });
 const base = path.join(os.homedir(), '.cache/puppeteer/chrome');
-const exe = path.join(base, readdirSync(base).find((d) => d.startsWith('mac_arm-131')),
+const exe = path.join(base, readdirSync(base).filter((d) => d.startsWith('mac_arm-')).sort((a, b) => b.localeCompare(a, 'en', { numeric: true }))[0],
   'chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing');
-const browser = await puppeteer.launch({ executablePath: exe, headless: 'new',
-  args: [`--disable-extensions-except=${ext}`, `--load-extension=${ext}`, `--user-data-dir=${path.join(work, 'profile')}`],
+const browser = await puppeteer.launch({ pipe: true, enableExtensions: [ext],
+    executablePath: exe, headless: 'new',
+  args: [`--user-data-dir=${path.join(work, 'profile')}`],
   protocolTimeout: 15000 });
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const log = (...a) => console.error('[update-check]', ...a);

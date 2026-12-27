@@ -33,10 +33,11 @@ const side = spawn(path.join(ROOT, 'venv/bin/python'), ['-m', 'uvicorn', 'sideca
   cwd: ROOT, stdio: 'ignore', env: { ...process.env, MARGIN_VAULT_PATH: vault, MARGIN_SESSIONS_PATH: path.join(work, 'sessions') } });
 for (let i = 0; i < 60; i++) { try { if ((await fetch(SIDECAR + '/health')).ok) break; } catch { /* starting */ } await sleep(500); }
 const base = path.join(os.homedir(), '.cache/puppeteer/chrome');
-const exe = path.join(base, readdirSync(base).find((d) => d.startsWith('mac_arm-131')),
+const exe = path.join(base, readdirSync(base).filter((d) => d.startsWith('mac_arm-')).sort((a, b) => b.localeCompare(a, 'en', { numeric: true }))[0],
   'chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing');
-const browser = await puppeteer.launch({ executablePath: exe, headless: 'new',
-  args: [`--disable-extensions-except=${ext}`, `--load-extension=${ext}`, `--user-data-dir=${path.join(work, 'profile')}`],
+const browser = await puppeteer.launch({ pipe: true, enableExtensions: [ext],
+    executablePath: exe, headless: 'new',
+  args: [`--user-data-dir=${path.join(work, 'profile')}`],
   defaultViewport: { width: 1440, height: 900 } });
 const out = {};
 const shadow = (page, js) => page.evaluate(`(() => { const r = document.querySelector('margin-panel')?.shadowRoot; if (!r) return null; ${js} })()`);

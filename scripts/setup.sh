@@ -68,6 +68,9 @@ else
   warn "and add a key (a Gemini key is free at aistudio.google.com) or sign in to a subscription."
 fi
 
+mkdir -p "$HOME/.margin" && ln -sfn "$(pwd)/scripts/margin" "$HOME/.margin/margin"
+ok "~/.margin/margin: for an assistant watching along with you"
+
 say "Done."
 # install.sh gives its own next steps; these are for running this script alone.
 if [ -z "${MARGIN_INSTALLING:-}" ]; then

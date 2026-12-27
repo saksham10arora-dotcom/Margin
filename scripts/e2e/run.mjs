@@ -136,11 +136,10 @@ try {
 
   if (!isUrl) server = serve(path.resolve(lectureDir));
   browser = await puppeteer.launch({
+    pipe: true, enableExtensions: [testExtension()], // --load-extension is gone from Chrome
     executablePath: findChrome(),
     headless: 'new',
     args: [
-      `--disable-extensions-except=${testExtension()}`,
-      `--load-extension=${path.join(work, 'extension')}`,
       '--autoplay-policy=no-user-gesture-required',
       '--window-size=1500,920',
       `--user-data-dir=${path.join(work, 'profile')}`,
@@ -209,6 +208,17 @@ try {
   await shadow("r.querySelector('.tab[data-view=live]').click(); return true;");
   await shot(page, path.join(outDir, '1-live.png'));
 
+  // The two buttons under the lecture, about the moment on the screen.
+  results.help = {};
+  for (const kind of ['explain', 'missed']) {
+    const at = Date.now();
+    await shadow(`r.querySelector('[data-help=${kind}]').click(); return true;`);
+    await waitFor(() => shadow("return !!r.querySelector('.answer:first-child .note, .answer:first-child .error-box')"), { what: `help: ${kind}`, timeout: 60000 });
+    results.help[kind] = { seconds: (Date.now() - at) / 1000, text: await shadow("return r.querySelector('.answer:first-child').innerText") };
+    await shot(page, path.join(outDir, `1-help-${kind}.png`));
+  }
+  await shadow("r.getElementById('answers-hide').click(); return true;");
+
   const key = isUrl
     ? await page.evaluate(() => {
       const dlai = location.pathname.match(/^\/courses\/([^/]+)\/lesson\/([^/]+)/);
@@ -275,24 +285,24 @@ try {
 /** The study tabs: the crux, a question to the lecture, and the flashcard quiz. */
 async function study(page, shadow, results) {
   await shadow("r.querySelector('.tab[data-view=crux]').click(); return true;");
-  await waitFor(() => shadow("return !!r.querySelector('.crux li')"), { what: 'the crux', timeout: 30000 });
-  results.crux = await shadow(`return { items: r.querySelectorAll('.crux ol > li').length,
-    lead: !!r.querySelector('.crux p.lead'), last: !!r.querySelector('.crux p.last'),
-    words: r.querySelector('.crux').textContent.trim().split(/\\s+/).length }`);
+  await waitFor(() => shadow("return !!r.querySelector('.sheet li')"), { what: 'the crux', timeout: 30000 });
+  results.crux = await shadow(`return { items: r.querySelectorAll('.sheet li').length, topics: r.querySelectorAll('.sheet p.topic').length,
+    words: r.querySelector('.sheet').textContent.trim().split(/\\s+/).length }`);
   await shot(page, path.join(outDir, '8-crux.png'));
 
   await shadow(`const i = r.getElementById('ask-input'); i.value = 'Why do the chunks overlap?';
     r.getElementById('ask').requestSubmit(); return true;`);
-  await waitFor(() => shadow("return !!r.querySelector('.answer .note, .answer .error-box')"), { what: 'an answer', timeout: 120000 });
-  results.ask = await shadow(`return { ok: !!r.querySelector('.answer .note'), jumps: r.querySelectorAll('.answer a.ts').length,
-    text: r.querySelector('.answer').textContent.slice(0, 300) }`);
+  await waitFor(() => shadow("return !!r.querySelector('.answer:first-child .note, .answer:first-child .error-box')"), { what: 'an answer', timeout: 120000 });
+  results.ask = await shadow(`return { ok: !!r.querySelector('.answer:first-child .note'), jumps: r.querySelectorAll('.answer:first-child a.ts').length,
+    text: r.querySelector('.answer:first-child').textContent.slice(0, 300) }`);
   await shot(page, path.join(outDir, '9-ask.png'));
 
   await shadow("r.querySelector('.tab[data-view=quiz]').click(); return true;");
-  await waitFor(() => shadow("return !!r.querySelector('[data-study=make-cards]')"), { what: 'the quiz intro' });
-  await shot(page, path.join(outDir, '10-quiz-intro.png'));
+  await waitFor(() => shadow("return !!r.querySelector('.flashcard [class], [data-study=make-cards]')"), { what: 'the quiz' });
+  results.ownQuiz = await shadow("return r.querySelector('.quiz-top')?.textContent.trim() || 'none'"); // the note's own questions
+  await shot(page, path.join(outDir, '10-quiz-own.png'));
   await shadow("r.querySelector('[data-study=make-cards]').click(); return true;");
-  await waitFor(() => shadow("return !!r.querySelector('.flashcard')"), { what: 'flashcards', timeout: 180000 });
+  await waitFor(() => shadow("return !!r.querySelector('[data-study=export-cards]')"), { what: 'flashcards', timeout: 180000 });
   await new Promise((r) => setTimeout(r, 600));
   await shot(page, path.join(outDir, '11-quiz-card.png'));
   await shadow("r.querySelector('.flashcard').click(); return true;");
